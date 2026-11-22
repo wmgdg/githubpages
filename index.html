@@ -1,0 +1,225 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gemini チャット</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --surface: #ffffff; --text: #1d2330; --muted: #6b7384;
+    --line: #dde1e8; --accent: #2a5bd7; --accent-text: #ffffff; --user: #e6edfc; --err: #b3261e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14171d; --surface: #1c2029; --text: #e7eaf0; --muted: #98a1b3;
+      --line: #2b313d; --accent: #7aa2ff; --accent-text: #0e1320; --user: #25324f; --err: #ff8a80;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg); color: var(--text);
+    font-family: "Hiragino Sans", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
+    line-height: 1.7; display: flex; flex-direction: column;
+  }
+  header {
+    background: var(--surface); border-bottom: 1px solid var(--line);
+    padding: 12px 16px; display: grid; gap: 8px;
+  }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  h1 { font-size: 1.05rem; margin: 0; flex: 1 1 100%; }
+  input, select, textarea, button { font: inherit; color: inherit; }
+  input[type=password], input[type=text], select {
+    background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px;
+  }
+  #key { flex: 1 1 220px; min-width: 0; }
+  #model { flex: 0 1 200px; min-width: 0; }
+  label.small { font-size: .85rem; color: var(--muted); display: flex; gap: 4px; align-items: center; }
+  main { flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+  .msg { max-width: min(720px, 92%); padding: 10px 14px; border-radius: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .user { align-self: flex-end; background: var(--user); }
+  .model { align-self: flex-start; background: var(--surface); border: 1px solid var(--line); }
+  .error { align-self: flex-start; color: var(--err); border: 1px solid var(--err); background: var(--surface); }
+  .empty { margin: auto; color: var(--muted); text-align: center; }
+  form { background: var(--surface); border-top: 1px solid var(--line); padding: 12px 16px; display: flex; gap: 8px; align-items: flex-end;
+         padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
+  textarea {
+    flex: 1; resize: none; max-height: 160px; background: var(--bg);
+    border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px;
+  }
+  button { border: 0; border-radius: 10px; padding: 9px 16px; cursor: pointer; background: var(--accent); color: var(--accent-text); }
+  button.ghost { background: transparent; color: var(--muted); border: 1px solid var(--line); padding: 6px 12px; }
+  button:disabled { opacity: .5; cursor: default; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Gemini チャット</h1>
+  <div class="row">
+    <input id="key" type="password" placeholder="Gemini APIキーを入力" autocomplete="off" aria-label="APIキー">
+    <input id="model" type="text" value="gemini-3.8-flash" aria-label="モデル名" list="models">
+    <datalist id="models">
+      <option value="gemini-3.8-flash"></option>
+      <option value="gemini-2.5-flash"></option>
+      <option value="gemini-2.5-pro"></option>
+    </datalist>
+    <select id="think" aria-label="考える深さ">
+      <option value="">考える深さ: 標準</option>
+      <option value="low">考える深さ: 低（速い）</option>
+    </select>
+    <label class="small"><input id="remember" type="checkbox">このブラウザに保存</label>
+    <button class="ghost" id="clear" type="button">会話をリセット</button>
+    <button class="ghost" id="listModels" type="button">使えるモデル一覧</button>
+  </div>
+</header>
+
+<main id="log"><div class="empty" id="empty">APIキーを入力して、メッセージを送ってください。<br>キーは Google のAPI以外には送信されません。</div></main>
+
+<form id="form">
+  <textarea id="input" rows="1" placeholder="メッセージを入力（Enterで改行、Ctrl/⌘+Enterで送信）"></textarea>
+  <button id="send" type="submit">送信</button>
+</form>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const log = $("log"), keyEl = $("key"), modelEl = $("model"), input = $("input"), send = $("send");
+  let history = [];
+
+  // 保存済みの設定を読み込む（保存できない環境でも動くようにtry/catch）
+  try {
+    const k = localStorage.getItem("gemini_api_key");
+    if (k) { keyEl.value = k; $("remember").checked = true; }
+    const m = localStorage.getItem("gemini_model");
+    if (m) modelEl.value = m;
+  } catch (e) {}
+
+  function persist() {
+    try {
+      if ($("remember").checked) localStorage.setItem("gemini_api_key", keyEl.value.trim());
+      else localStorage.removeItem("gemini_api_key");
+      localStorage.setItem("gemini_model", modelEl.value.trim());
+    } catch (e) {}
+  }
+  $("remember").addEventListener("change", persist);
+  keyEl.addEventListener("change", persist);
+  modelEl.addEventListener("change", persist);
+
+  function add(role, text) {
+    const empty = $("empty"); if (empty) empty.remove();
+    const div = document.createElement("div");
+    div.className = "msg " + role;
+    div.textContent = text;
+    log.appendChild(div);
+    log.scrollTop = log.scrollHeight;
+    return div;
+  }
+
+  input.addEventListener("input", () => {
+    input.style.height = "auto";
+    input.style.height = Math.min(input.scrollHeight, 160) + "px";
+  });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) {
+      e.preventDefault(); $("form").requestSubmit();
+    }
+  });
+
+  $("clear").addEventListener("click", () => {
+    history = [];
+    log.innerHTML = '<div class="empty" id="empty">会話をリセットしました。</div>';
+  });
+
+
+  $("listModels").addEventListener("click", async () => {
+    const apiKey = keyEl.value.trim();
+    if (!apiKey) { add("error", "先にAPIキーを入力してください。"); keyEl.focus(); return; }
+    const pending = add("model", "モデル一覧を取得中…");
+    try {
+      const res = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000", {
+        headers: { "x-goog-api-key": apiKey },
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error((d.error && d.error.message) || ("HTTP " + res.status));
+      const names = (d.models || [])
+        .filter((m) => (m.supportedGenerationMethods || []).includes("generateContent"))
+        .map((m) => m.name.replace(/^models\//, ""))
+        .sort();
+      $("models").innerHTML = names.map((n) => '<option value="' + n + '"></option>').join("");
+      pending.textContent = "使えるモデル（名前を入力欄に入れて使います）:\n\n" + names.join("\n");
+    } catch (err) {
+      pending.className = "msg error";
+      pending.textContent = "エラー: " + err.message;
+    }
+  });
+
+  $("form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const text = input.value.trim();
+    const apiKey = keyEl.value.trim();
+    const model = modelEl.value.trim() || "gemini-3.8-flash";
+    if (!text) return;
+    if (!apiKey) { add("error", "APIキーを入力してください。"); keyEl.focus(); return; }
+
+    persist();
+    add("user", text);
+    input.value = ""; input.style.height = "auto";
+    history.push({ role: "user", parts: [{ text }] });
+    send.disabled = true;
+    const pending = add("model", "…");
+
+    try {
+      const body = { contents: history };
+      const level = $("think").value;
+      if (level) body.generationConfig = { thinkingConfig: { thinkingLevel: level } };
+      const res = await fetch(
+        "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":streamGenerateContent?alt=sse",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+          body: JSON.stringify(body),
+        }
+      );
+      if (!res.ok) {
+        let msg = "HTTP " + res.status;
+        try { const d = await res.json(); if (d.error && d.error.message) msg = d.error.message; } catch (_) {}
+        throw new Error(msg);
+      }
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "", reply = "";
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const lines = buf.split("\n");
+        buf = lines.pop();
+        for (const line of lines) {
+          if (!line.startsWith("data:")) continue;
+          const json = line.slice(5).trim();
+          if (!json) continue;
+          try {
+            const d = JSON.parse(json);
+            const parts = d.candidates && d.candidates[0] && d.candidates[0].content && d.candidates[0].content.parts;
+            if (parts) reply += parts.map((p) => (p.thought ? "" : p.text || "")).join("");
+            pending.textContent = reply || "…";
+            log.scrollTop = log.scrollHeight;
+          } catch (_) {}
+        }
+      }
+      if (!reply) throw new Error("応答が空でした（安全フィルタなどでブロックされた可能性があります）。");
+      pending.textContent = reply;
+      history.push({ role: "model", parts: [{ text: reply }] });
+    } catch (err) {
+      history.pop(); // 失敗した発言は履歴から外す
+      pending.className = "msg error";
+      pending.textContent = "エラー: " + err.message;
+    } finally {
+      send.disabled = false;
+      input.focus();
+      log.scrollTop = log.scrollHeight;
+    }
+  });
+</script>
+</body>
+</html>
