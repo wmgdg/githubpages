@@ -275,6 +275,7 @@ a.srv:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 (function () {
   "use strict";
   var API = "https://minecraft-syokupanserver-api.onrender.com/";
+  var API2 = "https://minecraft-server-api-m4bq.vercel.app/";
   var POLL_MS = 30000;
   var GAP_MS = 5 * 60 * 1000;      // これ以上空いたら線をつなげない
   var KEEP_MS = 24 * 3600 * 1000;
@@ -385,7 +386,7 @@ a.srv:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
       if (total == null) return false;
       var up = st.proxyOnline !== false;
       var now = Date.now();
-      showError("人数API " + reason + "。ZonSurvival APIの値を表示しています。");
+      showError(reason + "。ZonSurvival APIの値を表示しています。");
       $("online").textContent = up ? total : "–";
       var el2 = $("status");
       el2.textContent = (up ? "オンライン" : "オフライン") + "（ZonSurvival API）";
@@ -397,15 +398,29 @@ a.srv:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     } catch (e2) { return false; }
   }
 
-  async function poll() {
+  async function getJSON(url) {
+    var ctl = new AbortController();
+    var timer = setTimeout(function () { ctl.abort(); }, 15000);
     try {
-      var ctl = new AbortController();
-      var timer = setTimeout(function () { ctl.abort(); }, 15000); // 応答がなければZonSurvival APIへ切り替え
-      var res = await fetch(API, { cache: "no-store", signal: ctl.signal });
-      clearTimeout(timer);
+      var res = await fetch(url, { cache: "no-store", signal: ctl.signal });
       if (!res.ok) throw new Error("HTTP " + res.status);
-      var d = await res.json();
-      showError("");
+      return await res.json();
+    } finally { clearTimeout(timer); }
+  }
+  function why(e) {
+    return e && e.name === "AbortError" ? "応答がありません" : "取得できません(" + (e && e.message ? e.message : e) + ")";
+  }
+
+  // 人数API → 人数API2 → ZonSurvival API の順に切り替える
+  async function poll() {
+    var d = null, usedSecond = false, err1 = null;
+    try { d = await getJSON(API); }
+    catch (e1) {
+      err1 = e1;
+      try { d = await getJSON(API2); usedSecond = true; } catch (e2) { d = null; }
+    }
+    if (d) {
+      showError(usedSecond ? "人数API " + why(err1) + "。人数API2の値を表示しています。" : "");
       var now = Date.now();
       updateUI(d, now);
       hasData = true;
@@ -417,12 +432,10 @@ a.srv:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
         history.push({ t: now, n: p.online });
         pruneAndSave();
       }
-    } catch (e) {
-      var slow = e && e.name === "AbortError";
-      var reason = slow ? "応答がありません" : "取得できません(" + (e && e.message ? e.message : e) + ")";
-      var ok = await fallbackToZon(reason);
+    } else {
+      var ok = await fallbackToZon("人数API・人数API2とも" + why(err1).replace(/^取得できません.*$/, "取得できません"));
       if (!ok) {
-        showError("人数APIもZonSurvival APIも取得できませんでした。自動で再試行します。");
+        showError("人数API、人数API2、ZonSurvival APIのどれも取得できませんでした。自動で再試行します。");
         var st = $("status");
         st.textContent = "取得失敗";
         st.className = "status off";
