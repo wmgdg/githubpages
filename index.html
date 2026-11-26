@@ -50,6 +50,13 @@
   button { border: 0; border-radius: 10px; padding: 9px 16px; cursor: pointer; background: var(--accent); color: var(--accent-text); }
   button.ghost { background: transparent; color: var(--muted); border: 1px solid var(--line); padding: 6px 12px; }
   button:disabled { opacity: .5; cursor: default; }
+  button.icon { background: var(--bg); color: var(--text); border: 1px solid var(--line); padding: 9px 12px; }
+  button.icon.rec { background: var(--err); color: #fff; border-color: var(--err); }
+  #chips { display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 16px 0; background: var(--surface); }
+  #chips:empty { display: none; }
+  .chip { font-size: .8rem; background: var(--bg); border: 1px solid var(--line); border-radius: 999px; padding: 2px 6px 2px 10px; display: flex; gap: 6px; align-items: center; max-width: 100%; }
+  .chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 40vw; }
+  .chip button { background: none; color: var(--muted); padding: 0 4px; border-radius: 50%; }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 </style>
 </head>
@@ -58,8 +65,9 @@
   <h1>Gemini チャット</h1>
   <div class="row">
     <input id="key" type="password" placeholder="Gemini APIキーを入力" autocomplete="off" aria-label="APIキー">
-    <input id="model" type="text" value="gemini-3.8-flash" aria-label="モデル名" list="models">
+    <input id="model" type="text" value="gemini-3.5-flash-lite" aria-label="モデル名" list="models">
     <datalist id="models">
+      <option value="gemini-3.5-flash-lite"></option>
       <option value="gemini-3.8-flash"></option>
       <option value="gemini-2.5-flash"></option>
       <option value="gemini-2.5-pro"></option>
@@ -76,7 +84,11 @@
 
 <main id="log"><div class="empty" id="empty">APIキーを入力して、メッセージを送ってください。<br>キーは Google のAPI以外には送信されません。</div></main>
 
+<div id="chips"></div>
 <form id="form">
+  <input id="file" type="file" multiple hidden>
+  <button class="icon" id="attach" type="button" aria-label="ファイルを添付">📎</button>
+  <button class="icon" id="mic" type="button" aria-label="音声入力">🎤</button>
   <textarea id="input" rows="1" placeholder="メッセージを入力（Enterで改行、Ctrl/⌘+Enterで送信）"></textarea>
   <button id="send" type="submit">送信</button>
 </form>
@@ -90,7 +102,7 @@
   try {
     const k = localStorage.getItem("gemini_api_key");
     if (k) { keyEl.value = k; $("remember").checked = true; }
-    const m = localStorage.getItem("gemini_model");
+    const m = localStorage.getItem("gemini_model_v2");
     if (m) modelEl.value = m;
   } catch (e) {}
 
@@ -98,7 +110,7 @@
     try {
       if ($("remember").checked) localStorage.setItem("gemini_api_key", keyEl.value.trim());
       else localStorage.removeItem("gemini_api_key");
-      localStorage.setItem("gemini_model", modelEl.value.trim());
+      localStorage.setItem("gemini_model_v2", modelEl.value.trim());
     } catch (e) {}
   }
   $("remember").addEventListener("change", persist);
@@ -153,18 +165,85 @@
     }
   });
 
+  // ---- ファイル添付 ----
+  let attachments = []; // {name, part}
+  const MAX_TOTAL = 18 * 1024 * 1024;
+  const isTextLike = (f) => /^text\//.test(f.type) || /\.(txt|md|csv|tsv|json|js|ts|py|html|css|xml|yml|yaml|log|java|c|cpp|go|rs|sh|sql)$/i.test(f.name);
+  function fileToBase64(f) {
+    return new Promise((ok, ng) => {
+      const r = new FileReader();
+      r.onload = () => ok(String(r.result).split(",")[1]);
+      r.onerror = () => ng(new Error(f.name + " を読み込めませんでした"));
+      r.readAsDataURL(f);
+    });
+  }
+  function renderChips() {
+    const box = $("chips"); box.innerHTML = "";
+    attachments.forEach((a, i) => {
+      const c = document.createElement("div"); c.className = "chip";
+      const n = document.createElement("span"); n.textContent = a.name;
+      const x = document.createElement("button"); x.type = "button"; x.textContent = "×"; x.setAttribute("aria-label", "削除");
+      x.onclick = () => { attachments.splice(i, 1); renderChips(); };
+      c.append(n, x); box.appendChild(c);
+    });
+  }
+  $("attach").addEventListener("click", () => $("file").click());
+  $("file").addEventListener("change", async (e) => {
+    for (const f of e.target.files) {
+      try {
+        const used = attachments.reduce((n, a) => n + (a.size || 0), 0);
+        if (used + f.size > MAX_TOTAL) { add("error", f.name + ": 添付の合計サイズが大きすぎます（目安 約18MBまで）。"); continue; }
+        if (isTextLike(f)) {
+          const t = await f.text();
+          attachments.push({ name: f.name, size: f.size, part: { text: "【添付ファイル: " + f.name + "】\n" + t } });
+        } else {
+          const data = await fileToBase64(f);
+          attachments.push({ name: f.name, size: f.size, part: { inlineData: { mimeType: f.type || "application/octet-stream", data } } });
+        }
+      } catch (err) { add("error", err.message); }
+    }
+    e.target.value = ""; renderChips();
+  });
+
+  // ---- 音声入力 ----
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const micBtn = $("mic");
+  if (!SR) { micBtn.style.display = "none"; }
+  else {
+    let rec = null, base = "";
+    const stop = () => { if (rec) rec.stop(); };
+    micBtn.addEventListener("click", () => {
+      if (rec) { stop(); return; }
+      rec = new SR();
+      rec.lang = "ja-JP"; rec.interimResults = true; rec.continuous = true;
+      base = input.value ? input.value + " " : "";
+      rec.onresult = (ev) => {
+        let t = "";
+        for (let i = 0; i < ev.results.length; i++) t += ev.results[i][0].transcript;
+        input.value = base + t;
+        input.dispatchEvent(new Event("input"));
+      };
+      rec.onerror = (ev) => { if (ev.error !== "no-speech" && ev.error !== "aborted") add("error", "音声入力エラー: " + ev.error + "（マイクの許可が必要です）"); };
+      rec.onend = () => { rec = null; micBtn.classList.remove("rec"); micBtn.textContent = "🎤"; };
+      try { rec.start(); micBtn.classList.add("rec"); micBtn.textContent = "⏹"; } catch (_) { rec = null; }
+    });
+  }
+
   $("form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const text = input.value.trim();
     const apiKey = keyEl.value.trim();
-    const model = modelEl.value.trim() || "gemini-3.8-flash";
-    if (!text) return;
+    const model = modelEl.value.trim() || "gemini-3.5-flash-lite";
+    if (!text && !attachments.length) return;
     if (!apiKey) { add("error", "APIキーを入力してください。"); keyEl.focus(); return; }
 
     persist();
-    add("user", text);
+    const sent = attachments; attachments = []; renderChips();
+    add("user", (text || "") + sent.map((a) => "\n📎 " + a.name).join(""));
     input.value = ""; input.style.height = "auto";
-    history.push({ role: "user", parts: [{ text }] });
+    const parts = sent.map((a) => a.part);
+    if (text) parts.push({ text });
+    history.push({ role: "user", parts });
     send.disabled = true;
     const pending = add("model", "…");
 
