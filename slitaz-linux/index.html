@@ -68,7 +68,7 @@
         window.onload = function() {
             var emulator = new V86({
                 wasm_path: "v86.wasm",
-                memory_size: 256 * 1024 * 1024, // 256MB (動作が重い場合は 512 * 1024 * 1024 に増やしてください)
+                memory_size: 1024 * 1024 * 1024, // 1024MB (1GB) に変更
                 vga_memory_size: 8 * 1024 * 1024,
                 screen_container: document.getElementById("screen_container"),
                 bios: {
