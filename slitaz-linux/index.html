@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SliTaz Linux on WebAssembly (v86)</title>
+    <style>
+        body {
+            background-color: #1e1e1e;
+            color: #ffffff;
+            font-family: sans-serif;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            margin: 0;
+            padding: 20px;
+        }
+        #controls {
+            margin-bottom: 15px;
+        }
+        button {
+            padding: 8px 16px;
+            font-size: 14px;
+            cursor: pointer;
+            background-color: #333;
+            color: #fff;
+            border: 1px solid #555;
+            border-radius: 4px;
+            margin: 0 5px;
+        }
+        button:hover {
+            background-color: #444;
+        }
+        #screen_container {
+            border: 2px solid #444;
+            background-color: #000;
+        }
+        /* テキストコンソール用（起動時のログ表示など） */
+        #screen_container div {
+            white-space: pre;
+            font: 14px monospace;
+            line-height: 14px;
+        }
+        #status {
+            margin-top: 10px;
+            font-size: 14px;
+            color: #aaa;
+        }
+    </style>
+    <script src="libv86.js"></script>
+</head>
+<body>
+
+    <div id="controls">
+        <button id="fullscreen_btn">全画面表示</button>
+        <button id="ctrl_alt_del_btn">Ctrl + Alt + Del</button>
+        <button id="restart_btn">再起動</button>
+    </div>
+
+    <div id="screen_container">
+        <div style="white-space: pre; font: 14px monospace; line-height: 14px"></div>
+        <canvas style="display: none"></canvas>
+    </div>
+
+    <div id="status">ISOイメージを読み込み中...（数秒〜数十秒かかります）</div>
+
+    <script>
+        window.onload = function() {
+            var emulator = new V86({
+                wasm_path: "v86.wasm",
+                memory_size: 256 * 1024 * 1024, // 256MB (動作が重い場合は 512 * 1024 * 1024 に増やしてください)
+                vga_memory_size: 8 * 1024 * 1024,
+                screen_container: document.getElementById("screen_container"),
+                bios: {
+                    url: "seabios.bin",
+                },
+                vga_bios: {
+                    url: "vgabios.bin",
+                },
+                cdrom: {
+                    url: "slitaz.iso",
+                },
+                autostart: true,
+            });
+
+            // 起動完了時のステータス更新
+            emulator.add_listener("emulator-ready", function() {
+                document.getElementById("status").textContent = "起動完了（画面をクリックするとマウス・キーボード操作が有効になります）";
+            });
+
+            // 全画面表示ボタン
+            document.getElementById("fullscreen_btn").onclick = function() {
+                emulator.screen_go_fullscreen();
+            };
+
+            // Ctrl+Alt+Del 送信ボタン
+            document.getElementById("ctrl_alt_del_btn").onclick = function() {
+                emulator.keyboard_send_scancodes([
+                    0x1D, // Ctrl
+                    0x38, // Alt
+                    0x53, // Delete
+                    0x1D | 0x80,
+                    0x38 | 0x80,
+                    0x53 | 0x80
+                ]);
+            };
+
+            // 再起動ボタン
+            document.getElementById("restart_btn").onclick = function() {
+                emulator.restart();
+            };
+        };
+    </script>
+
+</body>
+</html>
