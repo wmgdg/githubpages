@@ -274,8 +274,7 @@ a.srv:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 <script>
 (function () {
   "use strict";
-  var API = "https://minecraft-syokupanserver-api.onrender.com/";
-  var API2 = "https://minecraft-server-api-m4bq.vercel.app/";
+  var API = "https://minecraft-server-api-8uqc.vercel.app/";
   var POLL_MS = 30000;
   var GAP_MS = 5 * 60 * 1000;      // これ以上空いたら線をつなげない
   var KEEP_MS = 24 * 3600 * 1000;
@@ -411,16 +410,12 @@ a.srv:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     return e && e.name === "AbortError" ? "応答がありません" : "取得できません(" + (e && e.message ? e.message : e) + ")";
   }
 
-  // 人数API → 人数API2 → ZonSurvival API の順に切り替える
+  // 人数API → ZonSurvival API の順に切り替える
   async function poll() {
-    var d = null, usedSecond = false, err1 = null;
-    try { d = await getJSON(API); }
-    catch (e1) {
-      err1 = e1;
-      try { d = await getJSON(API2); usedSecond = true; } catch (e2) { d = null; }
-    }
+    var d = null, err1 = null;
+    try { d = await getJSON(API); } catch (e1) { err1 = e1; }
     if (d) {
-      showError(usedSecond ? "人数API " + why(err1) + "。人数API2の値を表示しています。" : "");
+      showError("");
       var now = Date.now();
       updateUI(d, now);
       hasData = true;
@@ -433,9 +428,9 @@ a.srv:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
         pruneAndSave();
       }
     } else {
-      var ok = await fallbackToZon("人数API・人数API2とも" + why(err1).replace(/^取得できません.*$/, "取得できません"));
+      var ok = await fallbackToZon("人数API " + why(err1));
       if (!ok) {
-        showError("人数API、人数API2、ZonSurvival APIのどれも取得できませんでした。自動で再試行します。");
+        showError("人数APIもZonSurvival APIも取得できませんでした。自動で再試行します。");
         var st = $("status");
         st.textContent = "取得失敗";
         st.className = "status off";
